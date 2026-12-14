@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quan trắc ao nuôi · AquaTwin 5G</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0a171b;color:#eaf8f5;--muted:#9ab8b8;--line:#29454b;--accent:#55e2bd}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(1150px,100% - 40px);margin:auto;padding:36px 0 50px}
+header{display:flex;justify-content:space-between;gap:16px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:18px}
+header strong{color:var(--accent);letter-spacing:.04em}
+header span, #updated, small, caption{color:var(--muted)}
+h1{font-size:clamp(2rem,5vw,3.25rem);margin:24px 0 4px;letter-spacing:-.045em}
+#updated{margin:0 0 22px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:12px}
+.card,.panel{background:#12252b;border:1px solid var(--line);border-radius:14px;padding:16px}
+h2{font-size:1rem;margin:0 0 10px}
+.value{font-size:1.65rem;font-weight:700;font-variant-numeric:tabular-nums;margin:12px 0 5px}
+.details{margin:0;color:var(--muted);font-size:.85rem;min-height:1.3em}
+.panel{margin-top:18px}
+.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+select{font:inherit;padding:8px;color:inherit;background:#0a171b;border:1px solid var(--line);border-radius:8px}
+canvas{display:block;width:100%;height:230px;margin-top:14px}
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:10px 12px;border-top:1px solid var(--line)}
+th{font-size:.85rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>AquaTwin 5G</strong><span id="status" role="status">Đang tải dữ liệu…</span></header>
+  <h1>Quan trắc ao nuôi</h1>
+  <p id="updated"></p>
+  <section id="cards" class="cards" aria-label="Năm nhóm cảm biến"></section>
+  <section class="panel">
+    <div class="controls"><h2>Diễn biến chỉ số</h2><label>Chỉ số <select id="metric"></select></label></div>
+    <canvas id="chart" role="img" aria-label="Biểu đồ diễn biến chỉ số"></canvas>
+  </section>
+  <section class="panel">
+    <h2>Mẫu gần nhất</h2>
+    <div class="table-wrap"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+  </section>
+</main>
+<script>
+const groups = [
+  ["PT1000", "Nhiệt độ nước", "water_temp_c", "°C"],
+  ["pH BNC", "Độ pH", "ph", ""],
+  ["Cảm biến quang", "Độ đục", "turbidity_ntu", "NTU"],
+  ["EC/TDS", "Độ dẫn điện", "ec_ms_cm", "mS/cm"],
+  ["SHT31", "Độ ẩm không khí", "air_humidity_pct", "%"],
+];
+const extras = [
+  ["", "TDS ước tính", "tds_mg_l_estimate", "mg/L"],
+  ["", "Độ mặn giả lập", "salinity_practical_simulated", ""],
+  ["", "Nhiệt độ không khí", "air_temp_c", "°C"],
+];
+const metrics = [...groups, ...extras];
+const format = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
+const date = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Ho_Chi_Minh" });
+const byId = id => document.getElementById(id);
+const metric = byId("metric");
+const canvas = byId("chart");
+let samples = [];
+
+function element(tag, content, className) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+function value(sample, key, unit = "") {
+  if (!Number.isFinite(sample?.[key])) return "—";
+  return [format.format(sample[key]), unit].filter(Boolean).join(" ");
+}
+
+function moment(timestamp) {
+  const time = Date.parse(timestamp);
+  return Number.isFinite(time) ? date.format(time) : "—";
+}
+
+for (const [, label, key, unit] of metrics) {
+  metric.add(new Option(unit ? label + " (" + unit + ")" : label, key));
+}
+for (const label of ["Thời gian (UTC+7)", ...metrics.map(([, name, , unit]) => unit ? name + " (" + unit + ")" : name)]) {
+  byId("head").append(element("th", label));
+}
+
+function draw() {
+  const key = metric.value;
+  const selected = metrics.find(item => item[2] === key);
+  const points = samples.map(sample => [Date.parse(sample.timestamp), sample[key]])
+    .filter(([time, reading]) => Number.isFinite(time) && Number.isFinite(reading));
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const context = canvas.getContext("2d");
+  context.scale(scale, scale);
+  context.font = "12px system-ui";
+  context.fillStyle = "#9ab8b8";
+  canvas.setAttribute("aria-label", selected[1] + ", " + points.length + " mẫu");
+  if (!points.length) {
+    context.fillText("Chưa có mẫu cho chỉ số này", 12, 26);
+    return;
+  }
+  const readings = points.map(point => point[1]);
+  const minimum = Math.min(...readings);
+  const maximum = Math.max(...readings);
+  const padding = (maximum - minimum) * .1 || Math.max(Math.abs(maximum) * .05, .01);
+  const low = minimum - padding;
+  const high = maximum + padding;
+  const left = 56, right = width - 12, top = 12, bottom = height - 26;
+  for (let index = 0; index <= 4; index++) {
+    const y = top + (bottom - top) * index / 4;
+    context.strokeStyle = "#29454b";
+    context.beginPath();
+    context.moveTo(left, y);
+    context.lineTo(right, y);
+    context.stroke();
+    context.fillText(format.format(high - (high - low) * index / 4), 0, y + 4);
+  }
+  const start = points[0][0];
+  const duration = points.at(-1)[0] - start;
+  const coordinates = points.map(([time, reading]) => [
+    duration ? left + (time - start) / duration * (right - left) : (left + right) / 2,
+    bottom - (reading - low) / (high - low) * (bottom - top),
+  ]);
+  context.strokeStyle = "#55e2bd";
+  context.lineWidth = 2;
+  context.beginPath();
+  coordinates.forEach(([x, y], index) => index ? context.lineTo(x, y) : context.moveTo(x, y));
+  context.stroke();
+  context.fillStyle = "#55e2bd";
+  const [x, y] = coordinates.at(-1);
+  context.beginPath();
+  context.arc(x, y, 4, 0, 2 * Math.PI);
+  context.fill();
+  context.fillStyle = "#9ab8b8";
+  context.fillText(moment(start), left, height - 5);
+  if (duration && width > 380) {
+    context.textAlign = "right";
+    context.fillText(moment(points.at(-1)[0]), right, height - 5);
+  }
+}
+
+function render() {
+  const latest = samples.at(-1);
+  byId("status").textContent = latest ? (latest.simulated ? "Dữ liệu mô phỏng" : "Dữ liệu cảm biến") : "Chưa có dữ liệu";
+  byId("updated").textContent = latest ? latest.device_id + " · Cập nhật " + moment(latest.timestamp) : "";
+  byId("cards").replaceChildren(...groups.map(([sensor, label, key, unit]) => {
+    const card = element("article", "", "card");
+    card.append(element("small", sensor), element("h2", label), element("p", value(latest, key, unit), "value"));
+    let details = "";
+    if (key === "ec_ms_cm") details = "TDS " + value(latest, extras[0][2], extras[0][3]) + " · Độ mặn " + value(latest, extras[1][2]);
+    if (key === "air_humidity_pct") details = "Nhiệt độ " + value(latest, extras[2][2], extras[2][3]);
+    card.append(element("p", details, "details"));
+    return card;
+  }));
+  byId("rows").replaceChildren(...samples.slice(-8).reverse().map(sample => {
+    const row = element("tr", "");
+    row.append(element("td", moment(sample.timestamp)), ...metrics.map(([, , key]) => element("td", value(sample, key))));
+    return row;
+  }));
+  draw();
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/api/measurements", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+    if (!response.ok) throw new Error(response.status);
+    samples = await response.json();
+    render();
+  } catch {
+    byId("status").textContent = "Mất kết nối bộ nhận";
+  } finally {
+    setTimeout(refresh, 5000);
+  }
+}
+metric.addEventListener("change", draw);
+window.addEventListener("resize", draw);
+render();
+refresh();
+</script>
+</body>
+</html>
